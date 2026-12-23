@@ -3,7 +3,8 @@ name: agents-md-quality-standard
 description: Set and audit AGENTS.md files with a quality standard.
 version: 0.3.0
 license: MIT
-author: Hermes
+author: Sjef Jenniskens (sjefsharp, specification), Hermes Agent (original), Codex
+  (revision)
 metadata:
   hermes:
     tags:

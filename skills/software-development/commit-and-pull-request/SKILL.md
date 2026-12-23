@@ -2,7 +2,8 @@
 name: commit-and-pull-request
 description: Commit finished work and open a PR with approval gates.
 version: 0.8.20
-author: Hermes
+author: Sjef Jenniskens (sjefsharp, specification), Hermes Agent (original), Codex
+  (revision)
 license: MIT
 metadata:
   hermes:

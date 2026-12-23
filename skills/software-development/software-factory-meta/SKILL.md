@@ -3,7 +3,8 @@ name: software-factory-meta
 description: Guide incremental software-factory steps from repo setup.
 version: 0.37.0
 license: MIT
-author: Hermes
+author: Sjef Jenniskens (sjefsharp, specification), Hermes Agent (original), Codex
+  (revision)
 metadata:
   hermes:
     related_skills:
