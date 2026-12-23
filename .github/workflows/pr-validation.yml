@@ -66,6 +66,8 @@ jobs:
       - name: Run tests
         run: |
           .venv/bin/python -m pytest skills/software-development/skill-lint/evals/ -q
+          .venv/bin/pip install -q -r skills/software-development/software-factory-meta/templates/code-comments/requirements.txt
+          .venv/bin/python -m pytest tests/skills/ -q
 
   commitlint:
     name: Commit Message Validation
