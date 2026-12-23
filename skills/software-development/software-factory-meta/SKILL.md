@@ -351,6 +351,10 @@ A PR is not done when checks are pending or failing, and not done when review th
 
 Cross-cutting after a coherent, verified unit of work. Load `commit-and-pull-request`; it owns commit granularity, branch safety, commit message/gitmoji checks, push timing, PR creation immediately after push, PR body hygiene, CI/status read-back, review follow-up, project status sync/reconciliation, and merge timing. Do not use a PR as a substitute for local tests, and do not use merge admin bypass or ruleset bypass; use a head-bound merge only after required checks and resolved review threads pass. Challenge the timing premise before acting: usually commit a coherent verified unit, push, open the PR promptly, and let required checks and resolved review threads gate merge; this policy has no mandatory approval gate. A repository policy may instead require approval before PR creation. Record which policy applies. Do not commit secrets, generated junk, or unrelated drive-by changes; do not claim green/merged without a live `gh pr checks`/PR read-back.
 
+### Runtime dependency preflight
+
+Before each phase, resolve its required skills in the active agent profile. Follow `references/runtime-dependencies.md` for the dependency map and missing-skill handling. Record the resolved skill location and version. Block the affected phase if a required skill cannot be loaded.
+
 ### Agent instructions
 
 At repository initialization and whenever agent instructions change, load `agents-md-quality-standard`. Inspect the root and nested AGENTS.md hierarchy and its referenced documents. Apply the standard's scope, authority, obligation and verification checks. Link essential instructions to canonical documentation and verify the referenced resources. Report missing skills or unresolved conflicts before claiming the audit passed. Use ISO/IEC/IEEE 29148 for requirements quality and BCP 14 for normative keywords where adopted. AGENTS.md itself is a portable agent-instruction format.
