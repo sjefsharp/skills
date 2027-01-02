@@ -11,7 +11,7 @@ SCRIPTS = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import pr_artifact
 import pr_body
-from verify_pr_evidence import artifact_version
+from verify_pr_evidence import artifact_version, named_artifacts
 
 
 def gh_auth_status(env):
@@ -123,6 +123,21 @@ def main():
     if not args.confirm_publish:
         print("error: refusing to publish without --confirm-publish", file=sys.stderr)
         return 2
+    try:
+        repo = args.repo or cli_safety.safe_repo("/".join(url.split("/")[3:5]))
+        endpoint = f"repos/{repo}/pulls/{number}"
+        existing = [artifact for artifact in named_artifacts(endpoint, bound, args.name)
+                    if artifact["commit_oid"] == bound]
+        if len(existing) > 1:
+            raise ValueError("Multiple artifacts already use this name at the selected head")
+        if existing:
+            account = subprocess.check_output(["gh", "api", "--hostname", "github.com", "user"],
+                                              text=True, timeout=30)
+            if existing[0]["creator"]["id"] != json.loads(account)["id"]:
+                raise ValueError("The existing artifact belongs to another publisher; have that publisher update it")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"error: cannot publish the artifact: {exc}", file=sys.stderr)
+        return 1
     print(f"publishing artifact bound to {bound or 'unknown'} (current {current})")
     artifact_result = subprocess.run(artifact_cmd, capture_output=True, text=True)
     if artifact_result.stdout:
@@ -133,8 +148,7 @@ def main():
         print("error: artifact publication failed; the PR body was not updated", file=sys.stderr)
         return 1
     try:
-        repo = args.repo or cli_safety.safe_repo("/".join(url.split("/")[3:5]))
-        stored = artifact_version(f"repos/{repo}/pulls/{number}", bound, args.name)
+        stored = artifact_version(endpoint, bound, args.name)
         if stored.get("body") != artifact_path.read_text(encoding="utf-8"):
             raise ValueError("stored artifact body differs from the submitted file")
         confirmation = gh_pr_view(args.pr, args.repo, env)

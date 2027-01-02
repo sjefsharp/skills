@@ -76,12 +76,17 @@ if sys.argv[1:3] == ["pr-artifact", "publish"]:
         "name": args[args.index("--name") + 1],
         "type": "embedded_html",
         "commit_oid": args[args.index("--commit") + 1],
+        "creator": {"id": 1},
         "body": Path(args[-1]).read_text(encoding="utf-8"),
     }
     Path(log + ".artifact").write_text(json.dumps([[artifact]]), encoding="utf-8")
     sys.exit(0)
 if sys.argv[1] == "api" and "/artifacts?" in sys.argv[-1]:
-    print(Path(log + ".artifact").read_text(encoding="utf-8"))
+    artifact_store = Path(log + ".artifact")
+    print(artifact_store.read_text(encoding="utf-8") if artifact_store.exists() else "[[]]")
+    sys.exit(0)
+if sys.argv[1] == "api" and sys.argv[-1] == "user":
+    print(json.dumps({"id": 1}))
     sys.exit(0)
 if sys.argv[1:2] == ["pr"] and "edit" in sys.argv:
     record(sys.argv)
@@ -266,6 +271,20 @@ sys.exit(1)
         )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("body and artifact must describe the same revision", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_publish_refuses_another_publishers_artifact_before_writing(self):
+        self.assertEqual(self.rebuild().returncode, 0)
+        existing = {"name": "pr-risk-artifact", "commit_oid": self.head, "creator": {"id": 2}}
+        Path(str(self.log) + ".artifact").write_text(json.dumps([[existing]]), encoding="utf-8")
+        result = self.run_script(
+            "publish_pr_report.py",
+            ["--pr", "418", "--body", str(self.body), "--artifact", str(self.artifact),
+             "--repo", "o/r", "--confirm-publish"],
+            {"FAKE_HEAD": self.head},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("belongs to another publisher", result.stderr)
         self.assertFalse(self.log.exists())
 
     def test_publish_requires_confirm(self):

@@ -123,6 +123,8 @@ def verify(repo, number, expected):
     if missing:
         raise Block("Missing current-head checks: " + ", ".join(sorted(missing)))
     for r in runs:
+        if r.get("name") == "PR evidence advisory" and r.get("name") not in required:
+            continue
         if (r.get("head_sha") != expected or r.get("status") != "completed"
                 or r.get("conclusion") != "success"):
             raise Block("Check not successful on current head: " + str(r.get("name")))
@@ -136,9 +138,20 @@ def verify(repo, number, expected):
                 (r.get("app") or {}).get("id") == app_id for r in runs):
             raise Block("Required check from expected app missing: " + str(req.get("context")))
 
+    verify_review_threads(owner, name, number, expected)
+    if view() != pr:
+        raise Block("PR state changed during verification; recheck")
+    if verify_local_policy(repo, number, expected, pr.get("title", ""), required, controlled):
+        if pr.get("autoMergeRequest"):
+            raise Block("Disable existing auto-merge before requesting a live evidence merge")
+        return CONTROLLED_MERGE_REQUIRED if controlled else LIVE_EVIDENCE_CHECKED
+    return pr.get("autoMergeRequest")
+
+
+def verify_review_threads(owner, name, number, expected):
     query = """query($owner:String!,$name:String!,$n:Int!,$cursor:String) {
       repository(owner:$owner,name:$name) { pullRequest(number:$n) {
-        headRefOid reviewThreads(first:100,after:$cursor) {
+        headRefOid reviewDecision reviewThreads(first:100,after:$cursor) {
           nodes { isResolved } pageInfo { hasNextPage endCursor }
         }
       } }
@@ -155,6 +168,8 @@ def verify(repo, number, expected):
         data = result["data"]["repository"]["pullRequest"]
         if data["headRefOid"] != expected:
             raise Block("PR head changed during verification")
+        if data.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+            raise Block("GitHub reports requested changes or a required review")
         threads = data["reviewThreads"]
         if any(not t.get("isResolved") for t in threads["nodes"]):
             raise Block("Unresolved review threads")
@@ -164,13 +179,6 @@ def verify(repo, number, expected):
         if not info["endCursor"] or info["endCursor"] == cursor:
             raise Block("Invalid review-thread pagination")
         cursor = info["endCursor"]
-    if view() != pr:
-        raise Block("PR state changed during verification; recheck")
-    if verify_local_policy(repo, number, expected, pr.get("title", ""), required, controlled):
-        if pr.get("autoMergeRequest"):
-            raise Block("Disable existing auto-merge before requesting a live evidence merge")
-        return CONTROLLED_MERGE_REQUIRED if controlled else LIVE_EVIDENCE_CHECKED
-    return pr.get("autoMergeRequest")
 
 
 def inspect(payload):

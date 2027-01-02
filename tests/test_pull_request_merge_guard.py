@@ -117,7 +117,7 @@ class GuardTests(unittest.TestCase):
                     unresolved=False, api_error=False, repo=REPO,
                     required=frozenset({"repo-hygiene"}), auto=False,
                     merge_state="CLEAN", controlled=False, review_decision=""):
-        names = QUALITY | required | {"SonarCloud Code Analysis"}
+        names = QUALITY | required | {"SonarCloud Code Analysis", "PR evidence advisory"}
         pr = dict(state="OPEN", isDraft=False, headRefOid=SHA, baseRefName="main",
                   mergeStateStatus=merge_state, mergeable="MERGEABLE", reviewDecision=review_decision,
                   autoMergeRequest={"enabled": True} if auto else None)
@@ -174,6 +174,12 @@ class GuardTests(unittest.TestCase):
                 self.verify_with(repo=repo, required={check})
                 with self.assertRaisesRegex(guard.Block, check):
                     self.verify_with(repo=repo, required={check}, missing=check)
+
+    def test_advisory_evidence_can_be_pending_unless_explicitly_required(self):
+        context = "PR evidence advisory"
+        self.verify_with(pending=context)
+        with self.assertRaisesRegex(guard.Block, context):
+            self.verify_with(pending=context, required={context})
 
     def test_missing_optional_check_and_missing_required_checks_are_distinct(self):
         self.verify_with(missing="tests")

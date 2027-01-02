@@ -25,9 +25,22 @@ class ChangedSkillTests(unittest.TestCase):
 
     def test_finding_keys_keep_only_the_remaining_inherited_target(self):
         old = {"rule": "S04", "severity": "MAJOR", "location": "SKILL.md",
-               "evidence": "checked=2 unresolved=['old-one.md', 'old-two.md']"}
-        partially_fixed = {**old, "evidence": "checked=1 unresolved=['old-two.md']"}
+               "evidence": "checked=2 unresolved=['old-one.md', 'old-two.md']",
+               "reference_targets": ["old-one.md", "old-two.md"]}
+        partially_fixed = {**old, "evidence": "checked=1 unresolved=['old-two.md']",
+                           "reference_targets": ["old-two.md"]}
         self.assertTrue(set(MODULE.finding_keys(partially_fixed)) < set(MODULE.finding_keys(old)))
+
+    def test_validator_reports_every_broken_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / "fixture-skill"
+            skill.mkdir()
+            manifest = skill / "SKILL.md"
+            links = "\n".join(f"- [Guide {i}](references/guide-{i}.md)" for i in range(10))
+            manifest.write_text("---\nname: fixture-skill\ndescription: Check skill references.\nlicense: MIT\n---\n" + links)
+            findings = MODULE.qa_findings(skill)
+            reference_keys = {key[3] for key in findings if key[0] == "S04"}
+            self.assertEqual(reference_keys, {f"references/guide-{i}.md" for i in range(10)})
 
     def test_partial_removal_leaves_an_invalid_package(self):
         package = Path("skills/example")

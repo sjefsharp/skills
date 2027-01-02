@@ -46,10 +46,14 @@ def pull_request(endpoint, head):
     return data
 
 
-def artifact_version(endpoint, head, name=NAME):
+def named_artifacts(endpoint, head, name):
     query = urlencode({"commit_oid": head, "per_page": 100})
     versions = github_api(f"{endpoint}/artifacts?{query}")
-    matches = [artifact for artifact in versions if artifact["name"] == name]
+    return [artifact for artifact in versions if artifact["name"] == name]
+
+
+def artifact_version(endpoint, head, name=NAME):
+    matches = named_artifacts(endpoint, head, name)
     if len(matches) != 1:
         raise ValueError("Expected one published PR risk artifact for the current head; rebuild or resolve duplicates")
     artifact = matches[0]

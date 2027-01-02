@@ -162,8 +162,11 @@ class Findings:
     def __init__(self) -> None:
         self.items: List[Dict[str, Any]] = []
 
-    def add(self, rule_id: str, severity: str, status: str, location: str, evidence: str, rationale: str, remediation: str = '', verification: str = '', applicable: bool = True) -> None:
-        self.items.append({'rule': rule_id, 'severity': severity, 'status': status, 'location': location, 'evidence': evidence, 'rationale': rationale, 'remediation': remediation, 'verification': verification, 'applicable': applicable})
+    def add(self, rule_id: str, severity: str, status: str, location: str, evidence: str, rationale: str, remediation: str = '', verification: str = '', applicable: bool = True, reference_targets: Optional[List[str]] = None) -> None:
+        item = {'rule': rule_id, 'severity': severity, 'status': status, 'location': location, 'evidence': evidence, 'rationale': rationale, 'remediation': remediation, 'verification': verification, 'applicable': applicable}
+        if reference_targets is not None:
+            item['reference_targets'] = list(dict.fromkeys(reference_targets))
+        self.items.append(item)
 
     def by_rule(self, rule_id: str) -> List[Dict[str, Any]]:
         return [item for item in self.items if item['rule'] == rule_id]
@@ -452,10 +455,10 @@ def validate_references(markdown_path: Path, skill_root: Path, findings: Finding
 
     location = markdown_path.relative_to(skill_root).as_posix()
     if blockers:
-        findings.add('S04', 'BLOCKER', 'fail', location, f'checked={checked} blockers={blockers[:8]}', 'References must stay package-relative and resolvable; escapes, absolute/home paths, and Windows paths are not portable.', 'Use package-relative links, remove machine-specific paths, and re-run.', 'Re-run; expect S04 pass.')
-    elif majors:
-        findings.add('S04', 'MAJOR', 'fail', location, f'checked={checked} unresolved={majors[:8]}', 'Required relative references and documented commands must resolve within the skill package.', 'Create the referenced file or correct the path, then re-run.', 'Re-run; expect S04 pass.')
-    else:
+        findings.add('S04', 'BLOCKER', 'fail', location, f'checked={checked} blockers={blockers[:8]}', 'References must stay package-relative and resolvable; escapes, absolute/home paths, and Windows paths are not portable.', 'Use package-relative links, remove machine-specific paths, and re-run.', 'Re-run; expect S04 pass.', reference_targets=blockers)
+    if majors:
+        findings.add('S04', 'MAJOR', 'fail', location, f'checked={checked} unresolved={majors[:8]}', 'Required relative references and documented commands must resolve within the skill package.', 'Create the referenced file or correct the path, then re-run.', 'Re-run; expect S04 pass.', reference_targets=majors)
+    if not blockers and not majors:
         findings.add('S04', 'BLOCKER', 'pass', location, f'checked={checked}', 'References and documented command paths are package-relative and resolvable.', '', 'Re-run; expect S04 pass.')
 
 

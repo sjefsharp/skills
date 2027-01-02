@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: controlled-quality-merge
+  group: controlled-quality-merge-${{ inputs.pr }}
   cancel-in-progress: false
 
 jobs:
@@ -68,6 +68,13 @@ jobs:
             echo "The squash subject must be one line." >&2
             exit 1
           fi
+          base=$(jq -er '.base' <<< "$snapshot")
+          base_sha=$(jq -er '.base_sha | select(test("^[0-9a-f]{40}$"))' <<< "$snapshot")
+          /usr/bin/git fetch --no-tags origin "refs/heads/$base"
+          if [ "$(/usr/bin/git rev-parse --verify FETCH_HEAD)" != "$base_sha" ]; then
+            echo "The base changed before its diff could be checked." >&2
+            exit 1
+          fi
           /usr/bin/git fetch --no-tags origin "refs/pull/$PR/head"
           if [ "$(/usr/bin/git rev-parse --verify FETCH_HEAD)" != "$HEAD" ]; then
             echo "The PR head changed before its diff could be checked." >&2
@@ -75,6 +82,8 @@ jobs:
           fi
           GITHUB_EVENT_PATH="$event_file" node tools/pr-conventions.mjs --live
           python3 -B skills/pr-risk-artifact/scripts/verify_pr_evidence.py --repo "$GITHUB_REPOSITORY" --pr "$PR" --head "$HEAD"
+          python3 -B -c 'import sys; from hooks.pull_request_merge_guard import verify_review_threads; verify_review_threads(*sys.argv[1:])' \
+            "${GITHUB_REPOSITORY%/*}" "${GITHUB_REPOSITORY#*/}" "$PR" "$HEAD"
           current=$(gh api "$endpoint" | jq -ce "$snapshot_fields")
           if [ "$snapshot" != "$current" ]; then
             echo "The PR changed after verification; run the live gate again." >&2

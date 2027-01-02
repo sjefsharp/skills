@@ -1,5 +1,4 @@
 import argparse
-import ast
 import collections
 import io
 import json
@@ -73,13 +72,10 @@ def finding_key(finding):
 
 def finding_keys(finding):
     key = finding_key(finding)
-    if finding["rule"] == "S04":
-        targets = re.fullmatch(r"checked=\d+ (?:unresolved|blockers)=(\[.*\])", finding["evidence"])
-        if targets:
-            for target in dict.fromkeys(ast.literal_eval(targets[1])):
-                yield (*key[:3], target)
-            return
-    yield key
+    if targets := finding.get("reference_targets"):
+        yield from ((*key[:3], target) for target in targets)
+    else:
+        yield key
 
 
 def qa_findings(package):
