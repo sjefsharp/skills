@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 
 LIVE_EVIDENCE_CHECKED = object()
+CONTROLLED_MERGE_REQUIRED = object()
+CUSTOMIZATIONS_REPO = "sjefsharp/agent-customizations"
 
 
 class Block(Exception):
@@ -42,8 +44,8 @@ def pages(path):
     return data
 
 
-def verify_local_policy(repo, number, expected, title, required):
-    if repo != "sjefsharp/agent-customizations":
+def verify_local_policy(repo, number, expected, title, required, controlled=False):
+    if repo != CUSTOMIZATIONS_REPO:
         return False
     root = Path(__file__).resolve().parents[1]
     if "PR conventions" in required:
@@ -56,7 +58,7 @@ def verify_local_policy(repo, number, expected, title, required):
         )
         if result.returncode:
             raise Block("Live PR title failed commit lint; validate the title and install the pinned Node dependencies")
-    if "PR evidence" not in required:
+    if "PR evidence" not in required and not controlled:
         return False
     result = subprocess.run(
         [sys.executable, "-B", str(root / "skills/pr-risk-artifact/scripts/verify_pr_evidence.py"),
@@ -79,12 +81,18 @@ def verify(repo, number, expected):
     if (pr.get("state") != "OPEN" or pr.get("isDraft") or
             pr.get("headRefOid") != expected or not pr.get("baseRefName")):
         raise Block("PR must be open, non-draft and match the supplied head")
-    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("mergeable") != "MERGEABLE":
-        raise Block("GitHub merge state is not CLEAN / MERGEABLE")
-    if pr.get("reviewDecision") == "CHANGES_REQUESTED":
-        raise Block("Changes were requested")
+    if pr.get("mergeable") != "MERGEABLE":
+        raise Block("GitHub has not verified that the PR can merge without conflicts")
+    if pr.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        raise Block("GitHub reports requested changes or a required review")
     base = quote(pr["baseRefName"], safe="")
     rules = gh("api", f"repos/{repo}/rules/branches/{base}")
+    controlled = repo == CUSTOMIZATIONS_REPO and base == "main" and any(
+        rule.get("type") == "update" and rule.get("ruleset_source") == repo for rule in rules
+    )
+    accepted_states = ("CLEAN", "BLOCKED") if controlled else ("CLEAN",)
+    if pr.get("mergeStateStatus") not in accepted_states:
+        raise Block("GitHub has not verified that the PR is ready for its merge route")
     requirements = [r for rule in rules if rule.get("type") == "required_status_checks"
                     for r in (rule.get("parameters") or {}).get("required_status_checks", [])]
     try:
@@ -158,10 +166,10 @@ def verify(repo, number, expected):
         cursor = info["endCursor"]
     if view() != pr:
         raise Block("PR state changed during verification; recheck")
-    if verify_local_policy(repo, number, expected, pr.get("title", ""), required):
+    if verify_local_policy(repo, number, expected, pr.get("title", ""), required, controlled):
         if pr.get("autoMergeRequest"):
             raise Block("Disable existing auto-merge before requesting a live evidence merge")
-        return LIVE_EVIDENCE_CHECKED
+        return CONTROLLED_MERGE_REQUIRED if controlled else LIVE_EVIDENCE_CHECKED
     return pr.get("autoMergeRequest")
 
 
@@ -230,6 +238,12 @@ def inspect(payload):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise Block("A literal full verified head SHA is required")
     auto_merge_request = verify(repo.lower(), int(number), sha)
+    if auto_merge_request is CONTROLLED_MERGE_REQUIRED:
+        if auto:
+            raise Block("The controlled workflow checks live evidence; remove --auto")
+        dispatch = ["gh", "workflow", "run", "controlled-quality-merge.yml", "--repo", repo.lower(),
+                    "--ref", "main", "-f", f"pr={number}", "-f", f"head={sha}"]
+        return {"action": "modify", "args": {"command": shlex.join(dispatch)}}
     if auto_merge_request is LIVE_EVIDENCE_CHECKED:
         if auto:
             raise Block("Live evidence was checked for an immediate merge; remove --auto")

@@ -67,6 +67,16 @@ class GuardTests(unittest.TestCase):
             with self.assertRaisesRegex(guard.Block, "remove --auto"):
                 guard.inspect(payload(COMMAND + " --auto"))
 
+    def test_controlled_merge_dispatches_the_workflow_for_the_exact_head(self):
+        repo = guard.CUSTOMIZATIONS_REPO
+        command = COMMAND.replace(REPO, repo)
+        with patch.object(guard, "verify", return_value=guard.CONTROLLED_MERGE_REQUIRED) as verify:
+            expected = f"gh workflow run controlled-quality-merge.yml --repo {repo} --ref main -f pr=149 -f head={SHA}"
+            self.assertEqual(guard.inspect(payload(command)), {"action": "modify", "args": {"command": expected}})
+            verify.assert_called_once_with(repo, 149, SHA)
+            with self.assertRaisesRegex(guard.Block, "remove --auto"):
+                guard.inspect(payload(command + " --auto"))
+
     def test_auto_merge_already_enabled_is_allowed(self):
         self.verify_with(auto=True)
         with patch.object(guard, "verify", return_value={"enabled": True}) as verify:
@@ -105,10 +115,11 @@ class GuardTests(unittest.TestCase):
 
     def verify_with(self, missing=None, pending=None, failed=None, changed=False,
                     unresolved=False, api_error=False, repo=REPO,
-                    required=frozenset({"repo-hygiene"}), auto=False):
+                    required=frozenset({"repo-hygiene"}), auto=False,
+                    merge_state="CLEAN", controlled=False, review_decision=""):
         names = QUALITY | required | {"SonarCloud Code Analysis"}
         pr = dict(state="OPEN", isDraft=False, headRefOid=SHA, baseRefName="main",
-                  mergeStateStatus="CLEAN", mergeable="MERGEABLE", reviewDecision="",
+                  mergeStateStatus=merge_state, mergeable="MERGEABLE", reviewDecision=review_decision,
                   autoMergeRequest={"enabled": True} if auto else None)
         def fake_gh(*args):
             if api_error:
@@ -123,8 +134,11 @@ class GuardTests(unittest.TestCase):
             if args[0] == "api" and args[1].endswith("/protection"):
                 return {}
             self.assertEqual(args, ("api", f"repos/{repo}/rules/branches/main"))
-            return [{"type": "required_status_checks", "parameters": {
+            rules = [{"type": "required_status_checks", "parameters": {
                 "required_status_checks": [{"context": name} for name in sorted(required)]}}]
+            if controlled:
+                rules.append({"type": "update", "ruleset_source": repo})
+            return rules
         def fake_pages(path):
             if "/reviews?" in path:
                 return [[]]
@@ -135,8 +149,20 @@ class GuardTests(unittest.TestCase):
                  "status": "in_progress" if n == pending else "completed",
                  "conclusion": "failure" if n == failed else "success"}
                 for n in names if n != missing]}]
-        with patch.object(guard, "gh", side_effect=fake_gh), patch.object(guard, "pages", side_effect=fake_pages):
-            guard.verify(repo, 149, SHA)
+        with (patch.object(guard, "gh", side_effect=fake_gh),
+              patch.object(guard, "pages", side_effect=fake_pages),
+              patch.object(guard, "verify_local_policy", return_value=controlled)):
+            return guard.verify(repo, 149, SHA)
+
+    def test_blocked_merge_state_requires_the_controlled_route_and_passing_checks(self):
+        args = {"repo": guard.CUSTOMIZATIONS_REPO, "merge_state": "BLOCKED"}
+        self.assertIs(self.verify_with(**args, controlled=True), guard.CONTROLLED_MERGE_REQUIRED)
+        with self.assertRaisesRegex(guard.Block, "not verified"):
+            self.verify_with(**args)
+        with self.assertRaisesRegex(guard.Block, "repo-hygiene"):
+            self.verify_with(**args, controlled=True, missing="repo-hygiene")
+        with self.assertRaisesRegex(guard.Block, "required review"):
+            self.verify_with(**args, controlled=True, review_decision="REVIEW_REQUIRED")
 
     def test_complete_checks_pass_without_any_review(self):
         self.verify_with()
