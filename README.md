@@ -35,6 +35,36 @@ The installer copies the tracked YAML into each profile. Run it after updating t
 
 Run `python -B tools/validate-skill-bundles.py` before pushing. Its reserved command list in `tools/hermes-reserved-commands.txt` includes the built-in names, aliases and retired commands from the installed Hermes Agent release. Refresh the list from the new release's slash command catalog when upgrading Hermes. [Hermes skill bundles](https://hermesagent.com/docs/user-guide/features/skills#skill-bundles)
 
+## Quality check development
+
+Install the Node version required by `package.json`, then use the same local setup in a clone or task worktree:
+
+```sh
+npm ci --ignore-scripts
+uv venv .quality-venv
+uv pip install --python .quality-venv/bin/python -r tools/quality-requirements.txt
+npm run hooks:install
+npm run test:conventions
+```
+
+Husky checks staged whitespace and the source comment policy before a commit, uses Commitlint for the message file, and checks outgoing branch names before a push. Install the hooks in each worktree that opts in. Registration uses worktree-specific Git configuration. GitHub CI checks the PR independently of local hook installation.
+
+Use a branch such as `hermes/quality-gates` or `fix/validate-reports`. Use a commit subject and PR title such as `🐛 fix(hooks): validate pushes`. A catalog emoji starts the header. Put breaking-change markers after the type and scope. List or search the Gitmoji catalog with `gitmoji -l` or `gitmoji -s QUERY`. Keep the Husky hook stack as the only local formatter gate.
+
+Add a meaningful `Unreleased` entry for a notable change. For a change that needs no entry, put `Changelog: not-needed - reason` on its own line in the PR body. Reviewers verify the reason against the diff.
+
+Publish the reports through `pr-risk-artifact`. Inspect the current remote pair with:
+
+```sh
+python3 -B skills/pr-risk-artifact/scripts/verify_pr_evidence.py --repo OWNER/REPO --pr NUMBER --head HEAD_SHA
+```
+
+To recheck artifact-only changes in advisory mode, run the **Published PR evidence** workflow for the PR number. This reads the published body and artifact. Before requiring PR conventions, run `npm ci --ignore-scripts` in the primary shared checkout, and check that the installed Commitlint CLI accepts a valid PR title there. Hermes runs the merge guard from that checkout. The rollout uses the `PR_CONVENTIONS_ENFORCE` and `PR_EVIDENCE_ENFORCE` GitHub variables after piloting and verifying each check source. They affect CI enforcement independently of the ruleset.
+
+To make the live evidence recheck mandatory for every merge, run **Controlled quality merge** from the default branch with the PR number and the exact reviewed head. After the branch update rule is active, the Hermes merge hook routes an eligible `gh pr merge` command to this workflow. Its job must use a dedicated GitHub App installed only on this repository. Grant Contents write and Pull requests read. Configure the app client ID as `QUALITY_MERGE_APP_CLIENT_ID` and keep its private key in the `quality-merge` environment as `QUALITY_MERGE_APP_PRIVATE_KEY`. Restrict that environment to the default branch.
+
+Test branch-update restriction separately. The merge app can be the sole pull-request-only bypass actor for a dedicated update restriction. Keep `main-protection` and its review and required checks separately in force for the app. Verify that ordinary UI, direct API, and auto-merge routes cannot update the protected branch while a verified app request can. Enable `PR_EVIDENCE_ENFORCE` and require `PR evidence` only after that pilot. The advisory workflow reports `PR evidence advisory` before activation. The merge request binds the exact head, and the verifier rereads mutable reports immediately before it. GitHub does not provide an atomic condition on the artifact revision.
+
 ## Authoring
 
 Use the task's existing linked worktree, branch and pull request. For new work, fetch the remote and start one worktree from `origin/main`. Independent sessions can work in separate checkouts at the same time. Start an Architect session in the repository or linked worktree where its task belongs. A workflow job can use its own `workdir`. [Hermes worktrees](https://hermesagent.com/docs/user-guide/git-worktrees) · [Hermes scheduled jobs](https://hermesagent.com/docs/user-guide/features/cron)

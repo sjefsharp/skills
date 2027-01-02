@@ -1,0 +1,2 @@
+Pygments==2.21.0
+-r ../skills/skill-quality-assurance/requirements.txt

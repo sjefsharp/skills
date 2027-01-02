@@ -2,6 +2,8 @@ name: Customizations
 
 on:
   pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Install validator dependencies
         run: |
@@ -37,6 +40,24 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python -B hooks/check_code_comments.py --base "$BASE" --target "$HEAD"
 
+      - name: Check whitespace and workflow syntax
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --check "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
+          archive="$RUNNER_TEMP/actionlint_1.7.12_linux_amd64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - name: Check changed skill packages and their fixtures
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python -B tools/check-changed-skills.py --base "$BASE" --head "$HEAD"
       - name: Check newly added skill packages
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -98,16 +119,42 @@ jobs:
 
       - name: Report pre-existing skill structure findings
         run: |
-          found=0
           while IFS= read -r -d '' manifest; do
             skill="$(dirname "$manifest")"
             result=0
             python -B skills/skill-quality-assurance/scripts/validate_skill_md.py --skill "$skill" --self-test >/tmp/skill-structure.out 2>&1 || result=$?
             if [ "$result" -ne 0 ]; then
-              found=1
               echo "STRUCTURE_FINDING exit=$result skill=$skill"
               sed -n '1,60p' /tmp/skill-structure.out
             fi
           done < <(find skills -name SKILL.md -print0)
           echo "Pre-existing findings are reported above; this report step does not gate the skill-quality-assurance skill."
           exit 0
+
+  conventions:
+    name: PR conventions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24.24.0
+      - run: npm ci --ignore-scripts
+      - name: Run policy fixtures
+        run: npm run test:conventions
+      - name: Check PR conventions
+        env:
+          ENFORCE: ${{ vars.PR_CONVENTIONS_ENFORCE }}
+        run: |
+          if node tools/pr-conventions.mjs; then
+            echo "PR conventions passed." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ENFORCE" = true ]; then
+            echo "PR conventions failed. See the validator output." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          else
+            echo "Advisory: PR conventions failed. See the validator output." >> "$GITHUB_STEP_SUMMARY"
+          fi

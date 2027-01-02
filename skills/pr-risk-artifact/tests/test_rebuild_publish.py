@@ -42,6 +42,7 @@ class RebuildPublishTests(unittest.TestCase):
 import json
 import os
 import sys
+from pathlib import Path
 
 log = os.environ.get("GH_LOG", "")
 
@@ -60,17 +61,37 @@ if sys.argv[1:3] == ["extension", "list"]:
     print("gh-pr-artifact 1.0.0")
     sys.exit(0)
 if sys.argv[1:3] == ["pr", "view"]:
+    body = Path(log + ".body")
     print(json.dumps({
         "number": 418,
         "url": "https://github.com/o/r/pull/418",
         "headRefOid": os.environ.get("FAKE_HEAD", "old"),
+        "body": body.read_text(encoding="utf-8") if body.exists() else "",
     }))
     sys.exit(0)
 if sys.argv[1:3] == ["pr-artifact", "publish"]:
     record(sys.argv)
+    args = sys.argv
+    artifact = {
+        "name": args[args.index("--name") + 1],
+        "type": "embedded_html",
+        "commit_oid": args[args.index("--commit") + 1],
+        "creator": {"id": 1},
+        "body": Path(args[-1]).read_text(encoding="utf-8"),
+    }
+    Path(log + ".artifact").write_text(json.dumps([[artifact]]), encoding="utf-8")
+    sys.exit(0)
+if sys.argv[1] == "api" and "/artifacts?" in sys.argv[-1]:
+    artifact_store = Path(log + ".artifact")
+    print(artifact_store.read_text(encoding="utf-8") if artifact_store.exists() else "[[]]")
+    sys.exit(0)
+if sys.argv[1] == "api" and sys.argv[-1] == "user":
+    print(json.dumps({"id": 1}))
     sys.exit(0)
 if sys.argv[1:2] == ["pr"] and "edit" in sys.argv:
     record(sys.argv)
+    source = sys.argv[sys.argv.index("--body-file") + 1]
+    Path(log + ".body").write_text(sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8"), encoding="utf-8")
     sys.exit(0)
 sys.exit(1)
 """,
@@ -121,6 +142,23 @@ sys.exit(1)
             [("AC-01", "passed"), ("AC-02", "passed"), ("AC-03", "manual")],
         )
 
+    def test_explicit_diagram_updates_both_report_formats(self):
+        context = json.loads(self.context.read_text(encoding="utf-8"))
+        context.pop("diagram", None)
+        self.context.write_text(json.dumps(context), encoding="utf-8")
+        diagram = self.dir / "explicit-diagram.json"
+        diagram.write_text(json.dumps({
+            "type": "sequence", "title": "Evidence flow", "nodes": [
+                {"id": "author", "label": "Author", "change": "unchanged"},
+                {"id": "review", "label": "Review", "change": "modified"},
+            ],
+            "edges": [{"from": "author", "to": "review", "label": "Verify", "change": "modified"}],
+        }), encoding="utf-8")
+        result = self.rebuild("--diagram", str(diagram))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"diagram_type": "sequence"', self.body.read_text(encoding="utf-8"))
+        self.assertIn('"type": "sequence"', self.artifact.read_text(encoding="utf-8"))
+
     def test_rebuild_check_only_does_not_write(self):
         result = self.rebuild(check_only=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -135,6 +173,26 @@ sys.exit(1)
         result = self.rebuild("--criteria", str(criteria_path), check_only=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(criteria_path.read_text(encoding="utf-8"), original)
+
+    def test_rebuild_keeps_the_existing_changelog_reason(self):
+        reason = "Changelog: not-needed - test-only fixture updates"
+        self.body.write_text(reason + "\n", encoding="utf-8")
+        result = self.rebuild()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(reason, self.body.read_text(encoding="utf-8"))
+
+    def test_publish_keeps_the_existing_github_changelog_reason(self):
+        reason = "Changelog: not-needed - test-only fixture updates"
+        Path(str(self.log) + ".body").write_text(reason + "\n", encoding="utf-8")
+        self.assertEqual(self.rebuild().returncode, 0)
+        result = self.run_script(
+            "publish_pr_report.py",
+            ["--pr", "418", "--body", str(self.body), "--artifact", str(self.artifact),
+             "--repo", "o/r", "--confirm-publish"],
+            {"FAKE_HEAD": self.head},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(reason, Path(str(self.log) + ".body").read_text(encoding="utf-8"))
 
     def test_rebuild_rejects_stale_manual_evidence_commit(self):
         criteria = json.loads(self.criteria.read_text(encoding="utf-8"))
@@ -213,6 +271,20 @@ sys.exit(1)
         )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("body and artifact must describe the same revision", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_publish_refuses_another_publishers_artifact_before_writing(self):
+        self.assertEqual(self.rebuild().returncode, 0)
+        existing = {"name": "pr-risk-artifact", "commit_oid": self.head, "creator": {"id": 2}}
+        Path(str(self.log) + ".artifact").write_text(json.dumps([[existing]]), encoding="utf-8")
+        result = self.run_script(
+            "publish_pr_report.py",
+            ["--pr", "418", "--body", str(self.body), "--artifact", str(self.artifact),
+             "--repo", "o/r", "--confirm-publish"],
+            {"FAKE_HEAD": self.head},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("belongs to another publisher", result.stderr)
         self.assertFalse(self.log.exists())
 
     def test_publish_requires_confirm(self):

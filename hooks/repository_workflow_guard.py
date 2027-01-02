@@ -245,6 +245,15 @@ def validate_worktree_creation(command):
     branch, path = words[4:6]
     if branch.startswith("-") or git(REPO, "check-ref-format", "--branch", branch).returncode:
         raise ValueError("Supply a valid feature branch name.")
+    checker = REPO / "tools/check_branch.py"
+    if checker.is_file():
+        result = subprocess.run(
+            [sys.executable, "-B", str(checker), "--branch", branch],
+            cwd=REPO, capture_output=True, text=True, timeout=20,
+        )
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip()[:400]
+            raise ValueError(f"Branch {branch} failed the shared policy. {detail}")
     target = (REPO / path).resolve()
     if target.parent != MANAGED_WORKTREES or path.startswith("-"):
         raise ValueError("Place the worktree directly under the repository's .worktrees directory.")

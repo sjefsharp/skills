@@ -1,0 +1,9 @@
+name: pr-preparation
+description: Prepare and verify an agent-customizations pull request.
+skills:
+  - git-pr-conventions
+  - pr-risk-artifact
+instruction: >-
+  Apply the repository's branch, commit, and changelog conventions. Build the
+  body and risk artifact for the current PR head. Use the existing approval
+  and publication workflow, then verify both stored reports.

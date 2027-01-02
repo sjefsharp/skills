@@ -1,0 +1,5 @@
+quality_python="${QUALITY_PYTHON:-.quality-venv/bin/python}"
+if [ ! -x "$quality_python" ] && [ -z "${QUALITY_PYTHON:-}" ]; then
+  quality_python=python3
+fi
+"$quality_python" -B tools/check_branch.py --pre-push

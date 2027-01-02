@@ -4,7 +4,13 @@ import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import quote
+
+
+LIVE_EVIDENCE_CHECKED = object()
+CONTROLLED_MERGE_REQUIRED = object()
+CUSTOMIZATIONS_REPO = "sjefsharp/agent-customizations"
 
 
 class Block(Exception):
@@ -38,9 +44,35 @@ def pages(path):
     return data
 
 
+def verify_local_policy(repo, number, expected, title, required, controlled=False):
+    if repo != CUSTOMIZATIONS_REPO:
+        return False
+    root = Path(__file__).resolve().parents[1]
+    if "PR conventions" in required:
+        checker = root / "node_modules/@commitlint/cli/cli.js"
+        if not checker.is_file():
+            raise Block("Install pinned Commitlint dependencies in the shared checkout before requiring PR conventions")
+        result = subprocess.run(
+            ["node", str(checker), "--strict"], cwd=root, input=title + "\n",
+            text=True, capture_output=True, timeout=30,
+        )
+        if result.returncode:
+            raise Block("Live PR title failed commit lint; validate the title and install the pinned Node dependencies")
+    if "PR evidence" not in required and not controlled:
+        return False
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "skills/pr-risk-artifact/scripts/verify_pr_evidence.py"),
+         "--repo", repo, "--pr", str(number), "--head", expected],
+        cwd=root, text=True, capture_output=True, timeout=90,
+    )
+    if result.returncode:
+        raise Block(result.stderr.strip()[:500] or "Live PR evidence could not be verified")
+    return True
+
+
 def verify(repo, number, expected):
     owner, name = repo.split("/")
-    fields = "state,isDraft,headRefOid,baseRefName,mergeStateStatus,mergeable,reviewDecision,autoMergeRequest"
+    fields = "state,isDraft,title,headRefOid,baseRefName,mergeStateStatus,mergeable,reviewDecision,autoMergeRequest"
 
     def view():
         return gh("pr", "view", str(number), "--repo", repo, "--json", fields)
@@ -49,12 +81,18 @@ def verify(repo, number, expected):
     if (pr.get("state") != "OPEN" or pr.get("isDraft") or
             pr.get("headRefOid") != expected or not pr.get("baseRefName")):
         raise Block("PR must be open, non-draft and match the supplied head")
-    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("mergeable") != "MERGEABLE":
-        raise Block("GitHub merge state is not CLEAN / MERGEABLE")
-    if pr.get("reviewDecision") == "CHANGES_REQUESTED":
-        raise Block("Changes were requested")
+    if pr.get("mergeable") != "MERGEABLE":
+        raise Block("GitHub has not verified that the PR can merge without conflicts")
+    if pr.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        raise Block("GitHub reports requested changes or a required review")
     base = quote(pr["baseRefName"], safe="")
     rules = gh("api", f"repos/{repo}/rules/branches/{base}")
+    controlled = repo == CUSTOMIZATIONS_REPO and base == "main" and any(
+        rule.get("type") == "update" and rule.get("ruleset_source") == repo for rule in rules
+    )
+    accepted_states = ("CLEAN", "BLOCKED") if controlled else ("CLEAN",)
+    if pr.get("mergeStateStatus") not in accepted_states:
+        raise Block("GitHub has not verified that the PR is ready for its merge route")
     requirements = [r for rule in rules if rule.get("type") == "required_status_checks"
                     for r in (rule.get("parameters") or {}).get("required_status_checks", [])]
     try:
@@ -85,6 +123,8 @@ def verify(repo, number, expected):
     if missing:
         raise Block("Missing current-head checks: " + ", ".join(sorted(missing)))
     for r in runs:
+        if r.get("name") == "PR evidence advisory" and r.get("name") not in required:
+            continue
         if (r.get("head_sha") != expected or r.get("status") != "completed"
                 or r.get("conclusion") != "success"):
             raise Block("Check not successful on current head: " + str(r.get("name")))
@@ -98,9 +138,20 @@ def verify(repo, number, expected):
                 (r.get("app") or {}).get("id") == app_id for r in runs):
             raise Block("Required check from expected app missing: " + str(req.get("context")))
 
+    verify_review_threads(owner, name, number, expected)
+    if view() != pr:
+        raise Block("PR state changed during verification; recheck")
+    if verify_local_policy(repo, number, expected, pr.get("title", ""), required, controlled):
+        if pr.get("autoMergeRequest"):
+            raise Block("Disable existing auto-merge before requesting a live evidence merge")
+        return CONTROLLED_MERGE_REQUIRED if controlled else LIVE_EVIDENCE_CHECKED
+    return pr.get("autoMergeRequest")
+
+
+def verify_review_threads(owner, name, number, expected):
     query = """query($owner:String!,$name:String!,$n:Int!,$cursor:String) {
       repository(owner:$owner,name:$name) { pullRequest(number:$n) {
-        headRefOid reviewThreads(first:100,after:$cursor) {
+        headRefOid reviewDecision reviewThreads(first:100,after:$cursor) {
           nodes { isResolved } pageInfo { hasNextPage endCursor }
         }
       } }
@@ -117,6 +168,8 @@ def verify(repo, number, expected):
         data = result["data"]["repository"]["pullRequest"]
         if data["headRefOid"] != expected:
             raise Block("PR head changed during verification")
+        if data.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+            raise Block("GitHub reports requested changes or a required review")
         threads = data["reviewThreads"]
         if any(not t.get("isResolved") for t in threads["nodes"]):
             raise Block("Unresolved review threads")
@@ -126,9 +179,6 @@ def verify(repo, number, expected):
         if not info["endCursor"] or info["endCursor"] == cursor:
             raise Block("Invalid review-thread pagination")
         cursor = info["endCursor"]
-    if view() != pr:
-        raise Block("PR state changed during verification; recheck")
-    return pr.get("autoMergeRequest")
 
 
 def inspect(payload):
@@ -196,6 +246,16 @@ def inspect(payload):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise Block("A literal full verified head SHA is required")
     auto_merge_request = verify(repo.lower(), int(number), sha)
+    if auto_merge_request is CONTROLLED_MERGE_REQUIRED:
+        if auto:
+            raise Block("The controlled workflow checks live evidence; remove --auto")
+        dispatch = ["gh", "workflow", "run", "controlled-quality-merge.yml", "--repo", repo.lower(),
+                    "--ref", "main", "-f", f"pr={number}", "-f", f"head={sha}"]
+        return {"action": "modify", "args": {"command": shlex.join(dispatch)}}
+    if auto_merge_request is LIVE_EVIDENCE_CHECKED:
+        if auto:
+            raise Block("Live evidence was checked for an immediate merge; remove --auto")
+        return None
     if not auto and not auto_merge_request:
         return {"action": "modify", "args": {"command": shlex.join([*words, "--auto"])}}
 

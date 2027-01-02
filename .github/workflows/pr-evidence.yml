@@ -1,0 +1,97 @@
+name: Published PR evidence
+
+on:
+  workflow_run:
+    workflows: [Customizations]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+
+concurrency:
+  group: pr-evidence-${{ github.event.workflow_run.head_sha || inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Read published PR evidence
+    if: >-
+      github.repository == 'sjefsharp/agent-customizations' && github.ref_name == 'main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/quality.yml'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify the current published report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          EVENT_HEAD: ${{ github.event.workflow_run.head_sha }}
+          ENFORCE: ${{ vars.PR_EVIDENCE_ENFORCE == 'true' && vars.QUALITY_MERGE_APP_CLIENT_ID != '' }}
+        run: |
+          root="repos/$GITHUB_REPOSITORY"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            if ! [[ "$EVENT_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "The source workflow must identify a full PR head SHA." >&2
+              exit 1
+            fi
+            head="$EVENT_HEAD"
+          else
+            if ! [[ "$PR" =~ ^[1-9][0-9]*$ ]]; then
+              echo "A positive PR number is required." >&2
+              exit 1
+            fi
+            read -r head base state < <(gh api "$root/pulls/$PR" --jq '[.head.sha,.base.ref,.state] | @tsv')
+            if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]] || [ "$base" != main ] || [ "$state" != open ]; then
+              echo "The target must be an open PR to main." >&2
+              exit 1
+            fi
+          fi
+          matching=$(gh api --paginate "$root/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$head\") | .number")
+          if [ -z "$matching" ]; then
+            echo "No open PR to main still has this head."
+            exit 0
+          fi
+          mapfile -t current_prs <<< "$matching"
+          if [ -n "$PR" ] && ! printf '%s\n' "${current_prs[@]}" | grep -Fxq -- "$PR"; then
+            echo "The requested PR no longer has the selected head." >&2
+            exit 1
+          fi
+          context='PR evidence advisory'
+          if [ "$ENFORCE" = true ]; then
+            context='PR evidence'
+          fi
+          checks="repos/$GITHUB_REPOSITORY/check-runs"
+          id=$(gh api --method POST "$checks" -f name="$context" -f status=in_progress \
+            -f head_sha="$head" -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .id)
+          passed=true
+          for current_pr in "${current_prs[@]}"; do
+            if ! python3 -B skills/pr-risk-artifact/scripts/verify_pr_evidence.py \
+              --repo "$GITHUB_REPOSITORY" --pr "$current_pr" --head "$head"; then
+              passed=false
+            fi
+          done
+          if [ "$passed" = true ]; then
+            conclusion=success
+            summary="Published PR reports passed."
+          elif [ "$ENFORCE" = true ]; then
+            conclusion=failure
+            summary="Published PR reports failed validation. See the workflow log and rebuild both reports."
+          else
+            conclusion=success
+            summary="Advisory: published PR reports failed validation. See the workflow log."
+          fi
+          printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          gh api --method PATCH "$checks/$id" -f status=completed -f conclusion="$conclusion" \
+            -f 'output[title]=Published PR evidence' -f "output[summary]=$summary" >/dev/null

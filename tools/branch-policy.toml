@@ -1,0 +1,5 @@
+[branch]
+spec_version = "1.1.0"
+trunk = ["main", "master", "develop"]
+description_pattern = '[a-z0-9]+(?:\.[a-z0-9]+)*(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)*'
+types = ["feature", "feat", "bugfix", "fix", "hotfix", "release", "chore", "ai", "copilot", "cursor", "claude", "codex", "hermes"]

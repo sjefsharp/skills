@@ -108,6 +108,16 @@ Publishing order is the HTML artifact first, then the PR body. If the artifact
 publish fails, the body is not updated. If the body update fails after the
 artifact publish, the command exits `1` and reports the partial state.
 
+## verify_pr_evidence.py
+
+Checks the current GitHub PR body and native HTML artifact together for a supplied PR head. Run it from any checkout with authenticated GitHub CLI access.
+
+```text
+python3 scripts/verify_pr_evidence.py --repo owner/repo --pr 418 --head <full-sha>
+```
+
+It compares the live identity, exact revisions, report schemas, and acceptance evidence. It leaves the PR and reports untouched. A mismatch or incomplete read returns a failing result.
+
 ## Tests and clean-room checks
 
 ```text

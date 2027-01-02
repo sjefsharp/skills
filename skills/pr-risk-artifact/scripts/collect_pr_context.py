@@ -184,6 +184,7 @@ def enrich_with_gh(repo, pr, git_dir, base, head):
     if checks is None:
         warnings.append(f"gh pr checks failed: {error}")
     else:
+        checks = [check for check in checks if check.get("name") not in {"PR evidence", "PR evidence advisory"}]
         buckets = [check_bucket(check) for check in checks]
         ci["total"] = len(checks)
         ci["passed"] = sum(1 for bucket in buckets if bucket == "pass")

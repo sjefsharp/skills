@@ -1,0 +1,94 @@
+name: Controlled quality merge
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+      head:
+        description: Full reviewed PR head SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controlled-quality-merge-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.repository == 'sjefsharp/agent-customizations' && github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    environment: quality-merge
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: 24.24.0
+      - run: npm ci --ignore-scripts
+      - name: Obtain the repository merge identity
+        id: merge-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ vars.QUALITY_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QUALITY_MERGE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Recheck the live evidence and merge the reviewed head
+        env:
+          GH_TOKEN: ${{ steps.merge-token.outputs.token }}
+          PR: ${{ inputs.pr }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          if ! [[ "$PR" =~ ^[1-9][0-9]*$ && "$HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Supply a positive PR number and a full reviewed head SHA." >&2
+            exit 1
+          fi
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          event_file=$(mktemp "$RUNNER_TEMP/quality-live-XXXXXX.json")
+          trap 'rm -f -- "$event_file"' EXIT
+          snapshot_fields='{title, state, draft, base:.base.ref, base_sha:.base.sha, head:.head.sha, head_ref:.head.ref, auto_merge, body}'
+          gh api "$endpoint" | jq -e '{pull_request:.}' > "$event_file"
+          snapshot=$(jq -ce ".pull_request | $snapshot_fields" "$event_file")
+          if ! jq -e --arg head "$HEAD" \
+            '.state == "open" and (.draft | not) and .base == "main" and .head == $head and .auto_merge == null' \
+            <<< "$snapshot" >/dev/null; then
+            echo "The PR must be ready for review at the supplied head, targeting main with auto-merge disabled." >&2
+            exit 1
+          fi
+          title=$(jq -er '.title' <<< "$snapshot")
+          if [[ "$title" == *$'\n'* || "$title" == *$'\r'* ]]; then
+            echo "The squash subject must be one line." >&2
+            exit 1
+          fi
+          base=$(jq -er '.base' <<< "$snapshot")
+          base_sha=$(jq -er '.base_sha | select(test("^[0-9a-f]{40}$"))' <<< "$snapshot")
+          /usr/bin/git fetch --no-tags origin "refs/heads/$base"
+          if [ "$(/usr/bin/git rev-parse --verify FETCH_HEAD)" != "$base_sha" ]; then
+            echo "The base changed before its diff could be checked." >&2
+            exit 1
+          fi
+          /usr/bin/git fetch --no-tags origin "refs/pull/$PR/head"
+          if [ "$(/usr/bin/git rev-parse --verify FETCH_HEAD)" != "$HEAD" ]; then
+            echo "The PR head changed before its diff could be checked." >&2
+            exit 1
+          fi
+          GITHUB_EVENT_PATH="$event_file" node tools/pr-conventions.mjs --live
+          python3 -B skills/pr-risk-artifact/scripts/verify_pr_evidence.py --repo "$GITHUB_REPOSITORY" --pr "$PR" --head "$HEAD"
+          python3 -B -c 'import sys; from hooks.pull_request_merge_guard import verify_review_threads; verify_review_threads(*sys.argv[1:])' \
+            "${GITHUB_REPOSITORY%/*}" "${GITHUB_REPOSITORY#*/}" "$PR" "$HEAD"
+          current=$(gh api "$endpoint" | jq -ce "$snapshot_fields")
+          if [ "$snapshot" != "$current" ]; then
+            echo "The PR changed after verification; run the live gate again." >&2
+            exit 1
+          fi
+          result=$(gh api --method PUT "$endpoint/merge" -f sha="$HEAD" -f merge_method=squash \
+            -f commit_title="$title")
+          jq -e 'select(.merged == true) | {merged, sha, message}' <<< "$result"

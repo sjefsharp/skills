@@ -344,6 +344,14 @@ def evidence_problems(manifest, expected_head=None, allow_stale=False):
     return problems
 
 
+def preserve_changelog_reason(body, previous):
+    pattern = r"^Changelog: not-needed - [^\r\n]+$"
+    existing = re.findall(pattern, previous or "", re.M)
+    if len(existing) == 1 and not re.search(pattern, body, re.M):
+        return body.rstrip() + "\n\n" + existing[0] + "\n"
+    return body
+
+
 def write_body(path, body):
     if len(body) > 60000:
         raise ValueError("body exceeds 60000 characters")

@@ -161,13 +161,17 @@ def main():
             criteria_path = tmp_path / "criteria.json"
             criteria_path.write_text(json.dumps({"criteria": manifest.get("acceptance_criteria", [])}), encoding="utf-8")
         diagram_path = cli_safety.safe_path(args.diagram, allowed, "diagram", must_exist=True, want_file=True) if args.diagram else None
+        diagram = json.loads(diagram_path.read_text(encoding="utf-8")) if diagram_path else risk.get("diagram")
+        if not isinstance(diagram, dict) or not diagram.get("nodes"):
+            print("error: provide --diagram or a risk with a diagram", file=sys.stderr)
+            return 2
         if diagram_path is None:
-            diagram = risk.get("diagram") or {}
-            if not diagram.get("nodes"):
-                print("error: provide --diagram or a risk with a diagram", file=sys.stderr)
-                return 2
             diagram_path = tmp_path / "diagram.json"
             diagram_path.write_text(json.dumps(diagram), encoding="utf-8")
+        if diagram != risk.get("diagram") or (risk.get("change") or {}).get("diagram_type") != diagram.get("type"):
+            risk = {**risk, "diagram": diagram, "change": {**(risk.get("change") or {}), "diagram_type": diagram.get("type")}}
+            risk_path = tmp_path / "render-risk.json"
+            risk_path.write_text(json.dumps(risk), encoding="utf-8")
         head = (risk.get("pr") or {}).get("head_sha")
         current = args.current_head_sha or observed_head
         if head:
@@ -180,12 +184,15 @@ def main():
         else:
             body_out = cli_safety.safe_path(args.body, allowed, "body output", must_exist=not bool(args.criteria))
             artifact_out = cli_safety.safe_path(args.artifact, allowed, "artifact output", must_exist=False)
+        previous = body_out.read_text(encoding="utf-8") if body_out.is_file() else ""
         result = subprocess.run(body_create_argv(risk_path, criteria_path, body_out, now, artifact_out, workdir), capture_output=True, text=True)
         require(result, "pr_body.py create")
         result = subprocess.run(body_test_argv(body_out, workdir, now), capture_output=True, text=True)
         require(result, "pr_body.py test")
-        from pr_body import extract_manifest
-        updated_manifest = extract_manifest(body_out.read_text(encoding="utf-8"))
+        from pr_body import extract_manifest, preserve_changelog_reason, write_body
+        rendered = preserve_changelog_reason(body_out.read_text(encoding="utf-8"), previous)
+        write_body(body_out, rendered)
+        updated_manifest = extract_manifest(rendered)
         updated_criteria_path = tmp_path / "criteria.updated.json"
         updated_criteria_path.write_text(json.dumps({"criteria": updated_manifest.get("acceptance_criteria", [])}), encoding="utf-8")
         result = subprocess.run(artifact_create_argv(risk_path, diagram_path, artifact_out, now, updated_criteria_path, head, current, workdir), capture_output=True, text=True)
